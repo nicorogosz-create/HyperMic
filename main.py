@@ -11,6 +11,7 @@ from database.connection import Database
 from database.playlist_repository import PlaylistRepository
 from database.track_repository import TrackRepository
 from desktop.app import create_app
+from config import load_config
 
 
 def main():
@@ -25,12 +26,23 @@ def main():
     orchestrator = Orchestrator(library_service, playlist_service)
 
     agent_manager = AgentManager()
-    ollama = OllamaProvider(
-        model="qwen2.5:3b-instruct-q4_K_M",
-        base_url="http://127.0.0.1:11434",
-        timeout=180,
-    )
-    agent_manager.register(ollama)
+    ai_config = load_config()
+
+    if ai_config["provider"] == "LM Studio":
+        from ai.providers.lmstudio_provider import LMStudioProvider
+        provider = LMStudioProvider(
+            model=ai_config["model"],
+            base_url=ai_config["base_url"],
+            timeout=float(ai_config["timeout"]),
+        )
+    else:
+        provider = OllamaProvider(
+            model=ai_config["model"],
+            base_url=ai_config["base_url"],
+            timeout=float(ai_config["timeout"]),
+        )
+
+    agent_manager.register(provider)
 
     context_builder = ContextBuilder(library_service, playlist_service)
     music_analyzer = MusicAnalyzer(agent_manager, context_builder)

@@ -44,11 +44,15 @@ class FakeLibraryService:
 
 class FakePlaylistService:
 
-    def __init__(self, playlists=None):
+    def __init__(self, playlists=None, tracks=None):
         self.playlists = playlists or []
+        self.tracks = tracks or {}
 
     def get_all(self):
         return list(self.playlists)
+
+    def get_tracks(self, playlist_id):
+        return self.tracks.get(playlist_id, [])
 
 
 VALID_RESULT = {
@@ -92,7 +96,7 @@ class MusicAnalyzerTest(unittest.TestCase):
             artists=["Artist One"],
             album="Album One",
             duration_ms=180000,
-            source="spotify"
+            source="local"
         )
 
     def test_analyze_selected_track_returns_typed_result(self):
@@ -129,7 +133,7 @@ class MusicAnalyzerTest(unittest.TestCase):
                 "description": "Test",
                 "owner_name": "Owner",
                 "tracks_total": 1
-            }])
+            }], tracks={"playlist-1": [{"spotify_id": "track-1"}]})
         )
         analyzer = MusicAnalyzer(manager, builder)
 
@@ -137,7 +141,48 @@ class MusicAnalyzerTest(unittest.TestCase):
 
         self.assertEqual(result.description, VALID_RESULT["description"])
         prompt = manager.get_provider().requests[0].messages[-1].content
-        self.assertIn("playlist-1", prompt)
+        self.assertNotIn("Test Playlist", prompt)
+        self.assertIn("track-1", prompt)
+
+    def test_playlist_context_excludes_tracks_outside_playlist(self):
+        provider = FakeProvider(content=json.dumps(VALID_RESULT))
+        manager = AgentManager()
+        manager.register(provider)
+        builder = ContextBuilder(
+            FakeLibraryService([
+                self.make_track("track-1"),
+                self.make_track("track-2"),
+            ]),
+            FakePlaylistService(
+                [{
+                    "spotify_id": "playlist-1",
+                    "name": "Test Playlist",
+                    "description": "Test",
+                    "owner_name": "Owner",
+                    "tracks_total": 1,
+                }],
+                tracks={"playlist-1": [{"spotify_id": "track-1"}]},
+            ),
+        )
+        analyzer = MusicAnalyzer(manager, builder)
+
+        analyzer.analyze_playlist("playlist-1")
+
+        prompt = manager.get_provider().requests[0].messages[-1].content
+        self.assertIn("track-1", prompt)
+        self.assertNotIn("track-2", prompt)
+
+    def test_context_rejects_spotify_tracks(self):
+        spotify_track = self.make_track("spotify-track")
+        spotify_track.source = "spotify"
+        builder = ContextBuilder(
+            FakeLibraryService([spotify_track]),
+            FakePlaylistService(),
+        )
+
+        context = builder.build(track_ids=("spotify-track",))
+
+        self.assertEqual(context.tracks, ())
 
     def test_rejects_invalid_json(self):
         provider = FakeProvider(content="esto no es JSON")

@@ -19,13 +19,35 @@ class ContextBuilder:
         selected_track_ids = set(track_ids or ())
         selected_playlist_ids = set(playlist_ids or ())
 
-        selected_tracks = self.library_service.get_all()
+        selected_tracks = [
+            track
+            for track in self.library_service.get_all()
+            if track.source == "local"
+        ]
 
         if selected_track_ids:
             selected_tracks = [
                 track
                 for track in selected_tracks
                 if track.spotify_id in selected_track_ids
+            ]
+
+        if selected_playlist_ids:
+            playlist_track_ids = set()
+
+            for playlist_id in selected_playlist_ids:
+                get_tracks = getattr(self.playlist_service, "get_tracks", None)
+                if get_tracks is None:
+                    continue
+
+                for entry in get_tracks(playlist_id):
+                    if entry.get("spotify_id"):
+                        playlist_track_ids.add(entry["spotify_id"])
+
+            selected_tracks = [
+                track
+                for track in selected_tracks
+                if track.spotify_id in playlist_track_ids
             ]
 
         tracks = tuple(
@@ -62,5 +84,5 @@ class ContextBuilder:
 
         return MusicContext(
             tracks=tracks,
-            playlists=playlists
+            playlists=()
         )

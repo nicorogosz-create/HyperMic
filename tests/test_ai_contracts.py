@@ -38,7 +38,7 @@ class FakeLibraryService:
             artists=["Test Artist"],
             album="Test Album",
             duration_ms=180000,
-            source="spotify"
+            source="local"
         )]
 
 
@@ -111,9 +111,7 @@ class AIContractsTest(unittest.TestCase):
         self.assertEqual(len(context.tracks), 1)
         self.assertEqual(context.tracks[0]["id"], "track-1")
         self.assertEqual(context.tracks[0]["title"], "Test Track")
-        self.assertEqual(len(context.playlists), 1)
-        self.assertEqual(context.playlists[0]["id"], "playlist-1")
-        self.assertEqual(context.playlists[0]["name"], "Test Playlist")
+        self.assertEqual(len(context.playlists), 0)
 
 
 if __name__ == "__main__":

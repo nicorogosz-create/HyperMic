@@ -8,6 +8,11 @@ from PySide6.QtGui import QAction, QColor
 from PySide6.QtWidgets import (
     QApplication,
     QAbstractItemView,
+    QFileDialog,
+    QGridLayout,
+    QScrollArea,
+    QStyle,
+    QToolButton,
     QComboBox,
     QFrame,
     QHBoxLayout,
@@ -24,6 +29,7 @@ from PySide6.QtWidgets import (
     QTextEdit,
     QVBoxLayout,
     QWidget,
+    QStackedWidget,
 )
 
 
@@ -37,12 +43,18 @@ class SyncWorker(QThread):
         self.music_source_factory = music_source_factory
 
     def run(self):
+        music_source = None
         try:
             music_source = self.music_source_factory()
             result = self.orchestrator.sync_all(music_source)
             self.finished_ok.emit(result)
         except Exception as error:
             self.finished_error.emit(f"{type(error).__name__}: {error}")
+        finally:
+            if music_source is not None:
+                close = getattr(music_source, "close", None)
+                if close:
+                    close()
 
 
 class AiWorker(QThread):
@@ -62,8 +74,25 @@ class AiWorker(QThread):
             self.finished_error.emit(f"{type(error).__name__}: {error}")
 
 
+class ImportWorker(QThread):
+    finished_ok = Signal(int)
+    finished_error = Signal(str)
+
+    def __init__(self, library_service, folder_path):
+        super().__init__()
+        self.library_service = library_service
+        self.folder_path = folder_path
+
+    def run(self):
+        try:
+            imported = self.library_service.import_local_folder(self.folder_path)
+            self.finished_ok.emit(imported)
+        except Exception as error:
+            self.finished_error.emit(f"{type(error).__name__}: {error}")
+
+
 class ProviderWorker(QThread):
-    finished_ok = Signal(bool, str)
+    finished_ok = Signal(bool, str, str)
 
     def __init__(self, base_url, provider_type):
         super().__init__()
@@ -80,9 +109,9 @@ class ProviderWorker(QThread):
             items = data.get("models", []) if self.provider_type == "Ollama" else data.get("data", [])
             models = [item.get("name") or item.get("model") or item.get("id") for item in items]
             names = ", ".join(name for name in models if name)
-            self.finished_ok.emit(True, names or "Servidor disponible")
+            self.finished_ok.emit(True, names or "Servidor disponible", self.provider_type)
         except Exception:
-            self.finished_ok.emit(False, "Servidor no disponible")
+            self.finished_ok.emit(False, "Servidor no disponible", self.provider_type)
 
 
 class NavButton(QPushButton):
@@ -124,6 +153,7 @@ class HyperMicWindow(QMainWindow):
         self.sync_worker = None
         self.ai_worker = None
         self.provider_worker = None
+        self.import_worker = None
 
         self.setWindowTitle("HyperMic")
         self.resize(1180, 760)
@@ -190,8 +220,6 @@ class HyperMicWindow(QMainWindow):
             sidebar_layout.addWidget(button)
         sidebar_layout.addStretch()
 
-        self.pages = QStackedWidget if False else None
-        from PySide6.QtWidgets import QStackedWidget
         self.pages = QStackedWidget()
         self.pages.addWidget(self._build_library_page())
         self.pages.addWidget(self._build_playlists_page())
@@ -225,9 +253,16 @@ class HyperMicWindow(QMainWindow):
         layout.setSpacing(10)
 
         title_row = QHBoxLayout()
-        title = QLabel("Biblioteca")
-        title.setObjectName("sectionTitle")
-        title_row.addWidget(title)
+        self.library_back = QPushButton("←")
+        self.library_back.setFixedWidth(38)
+        self.library_back.setToolTip("Volver")
+        self.library_back.clicked.connect(self._library_go_back)
+        self.library_back.hide()
+        title_row.addWidget(self.library_back)
+
+        self.library_breadcrumb = QLabel("Biblioteca")
+        self.library_breadcrumb.setObjectName("sectionTitle")
+        title_row.addWidget(self.library_breadcrumb)
         title_row.addStretch()
         self.library_count = QLabel("0 canciones")
         title_row.addWidget(self.library_count)
@@ -235,13 +270,19 @@ class HyperMicWindow(QMainWindow):
 
         controls = QHBoxLayout()
         self.library_search = QLineEdit()
-        self.library_search.setPlaceholderText("Buscar título, artista o álbum")
+        self.library_search.setPlaceholderText("Buscar en esta carpeta")
         self.library_search.textChanged.connect(self._filter_library)
         controls.addWidget(self.library_search, 1)
+
         self.library_filter = QComboBox()
-        self.library_filter.addItems(["Todos", "Spotify"])
+        self.library_filter.addItems(["Todos", "Spotify", "Local"])
         self.library_filter.currentTextChanged.connect(self._filter_library)
         controls.addWidget(self.library_filter)
+
+        self.import_button = QPushButton("Importar carpeta")
+        self.import_button.clicked.connect(self.start_local_import)
+        controls.addWidget(self.import_button)
+
         self.sync_button = QPushButton("Sincronizar Spotify")
         self.sync_button.setObjectName("primary")
         self.sync_button.clicked.connect(self.start_sync)
@@ -253,19 +294,41 @@ class HyperMicWindow(QMainWindow):
         self.library_progress.hide()
         layout.addWidget(self.library_progress)
 
+        self.library_view = QStackedWidget()
+
+        folders_page = QWidget()
+        folders_layout = QVBoxLayout(folders_page)
+        folders_layout.setContentsMargins(0, 4, 0, 0)
+
+        self.library_folder_scroll = QScrollArea()
+        self.library_folder_scroll.setWidgetResizable(True)
+        self.library_folder_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.library_folder_content = QWidget()
+        self.library_folder_grid = QGridLayout(self.library_folder_content)
+        self.library_folder_grid.setContentsMargins(4, 4, 4, 4)
+        self.library_folder_grid.setHorizontalSpacing(12)
+        self.library_folder_grid.setVerticalSpacing(12)
+        self.library_folder_scroll.setWidget(self.library_folder_content)
+        folders_layout.addWidget(self.library_folder_scroll)
+
         self.library_table = QTableWidget(0, 4)
-        self.library_table.setHorizontalHeaderLabels(["Título", "Artistas", "Álbum", "Fuente"])
         self.library_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.library_table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.library_table.setAlternatingRowColors(True)
         self.library_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.library_table.horizontalHeader().setStretchLastSection(True)
         self.library_table.setSortingEnabled(True)
-        layout.addWidget(self.library_table, 1)
+
+        self.library_view.addWidget(folders_page)
+        self.library_view.addWidget(self.library_table)
+        layout.addWidget(self.library_view, 1)
 
         self.library_message = QLabel("")
         self.library_message.setObjectName("muted")
         layout.addWidget(self.library_message)
+
+        self.library_location = "root"
+        self.library_selected_playlist = None
         return page
 
     def _build_playlists_page(self):
@@ -365,18 +428,21 @@ class HyperMicWindow(QMainWindow):
         self.provider_combo.addItems(["Ollama", "LM Studio"])
         layout.addWidget(self.provider_combo)
 
+        from config import load_config
+        saved_config = load_config()
+
         layout.addWidget(QLabel("Modelo"))
-        self.model_input = QLineEdit("qwen2.5:3b-instruct-q4_K_M")
+        self.model_input = QLineEdit(saved_config["model"])
         layout.addWidget(self.model_input)
 
         layout.addWidget(QLabel("Dirección del servidor local"))
-        self.server_input = QLineEdit("http://127.0.0.1:11434")
+        self.server_input = QLineEdit(saved_config["base_url"])
         layout.addWidget(self.server_input)
 
         layout.addWidget(QLabel("Timeout (segundos)"))
         self.timeout_input = QSpinBox()
         self.timeout_input.setRange(5, 600)
-        self.timeout_input.setValue(180)
+        self.timeout_input.setValue(int(saved_config["timeout"]))
         layout.addWidget(self.timeout_input)
 
         actions = QHBoxLayout()
@@ -390,9 +456,10 @@ class HyperMicWindow(QMainWindow):
         actions.addStretch()
         layout.addLayout(actions)
 
+        self.provider_combo.setCurrentText(saved_config["provider"])
         self.provider_combo.currentTextChanged.connect(self._provider_defaults)
 
-        self.settings_status = QLabel("Sin comprobar")
+        self.settings_status = QLabel("Configuración cargada")
         self.settings_status.setObjectName("muted")
         layout.addWidget(self.settings_status)
         layout.addStretch()
@@ -400,8 +467,9 @@ class HyperMicWindow(QMainWindow):
 
     def refresh_library(self):
         self.tracks = self.library_service.get_all()
-        self._filter_library()
+        self.playlists = self.playlist_service.get_all()
         self.refresh_playlists()
+        self._navigate_library(self.library_location, self.library_selected_playlist)
 
     def refresh_playlists(self):
         self.playlists = self.playlist_service.get_all()
@@ -416,13 +484,186 @@ class HyperMicWindow(QMainWindow):
                 self.playlist_table.setItem(row, column, QTableWidgetItem(str(value)))
         self.playlist_count.setText(f"{len(self.playlists)} playlists")
 
+    def _clear_folder_grid(self):
+        while self.library_folder_grid.count():
+            item = self.library_folder_grid.takeAt(0)
+            widget = item.widget()
+            if widget:
+                widget.deleteLater()
+
+    def _make_folder_button(self, name, count, secondary="", callback=None):
+        button = QToolButton()
+        button.setText(name)
+        button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+        button.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_DirIcon))
+        button.setIconSize(button.iconSize().expandedTo(button.iconSize()))
+        button.setFixedSize(164, 118)
+        button.setCursor(Qt.CursorShape.PointingHandCursor)
+        button.setStyleSheet("""
+            QToolButton {
+                background: #171a20;
+                border: 1px solid #303640;
+                border-radius: 6px;
+                color: #e8eaed;
+                font-weight: 600;
+                padding: 8px;
+                text-align: center;
+            }
+            QToolButton:hover { background: #20242b; border-color: #4a5565; }
+        """)
+
+        description = f"{count} canciones"
+        if secondary:
+            description = f"{description} · {secondary}"
+        button.setToolTip(description)
+
+        if callback:
+            button.clicked.connect(callback)
+        return button
+
+    def _navigate_library(self, location, playlist=None):
+        self.library_location = location
+        self.library_selected_playlist = playlist
+        query = self.library_search.text().strip().lower()
+
+        if location == "root":
+            self.library_back.hide()
+            self.library_breadcrumb.setText("Biblioteca")
+            self.library_filter.show()
+            self.library_view.setCurrentIndex(0)
+            self._clear_folder_grid()
+
+            all_count = len(self.tracks)
+            all_button = self._make_folder_button(
+                "Todas las canciones",
+                all_count,
+                callback=lambda: self._navigate_library("all"),
+            )
+            playlists_count = len(self.playlists)
+            playlists_button = self._make_folder_button(
+                "Playlists",
+                playlists_count,
+                "Spotify",
+                lambda: self._navigate_library("playlists"),
+            )
+
+            self.library_folder_grid.addWidget(playlists_button, 0, 0)
+            self.library_folder_grid.addWidget(all_button, 0, 1)
+            self.library_folder_grid.setColumnStretch(2, 1)
+            self.library_count.setText(f"{all_count} canciones")
+            return
+
+        if location == "playlists":
+            self.library_back.show()
+            self.library_breadcrumb.setText("Biblioteca / Playlists")
+            self.library_filter.hide()
+            self.library_view.setCurrentIndex(0)
+            self._clear_folder_grid()
+
+            visible = [
+                item for item in self.playlists
+                if not query or query in str(item.get("name", "")).lower()
+            ]
+
+            for index, item in enumerate(visible):
+                name = item.get("name") or "Playlist"
+                count = item.get("tracks_total") or 0
+                owner = item.get("owner_name")
+                button = self._make_folder_button(
+                    name,
+                    count,
+                    owner or "",
+                    lambda checked=False, p=item: self._navigate_library("playlist", p),
+                )
+                row, column = divmod(index, 5)
+                self.library_folder_grid.addWidget(button, row, column)
+
+            self.library_folder_grid.setRowStretch(
+                (len(visible) + 4) // 5,
+                1,
+            )
+            self.library_count.setText(f"{len(visible)} playlists")
+
+            if not visible:
+                self.library_message.setText("No hay playlists que coincidan con la búsqueda.")
+                self.library_message.setObjectName("muted")
+            else:
+                self.library_message.setText("")
+            return
+
+        if location == "playlist":
+            self.library_back.show()
+            name = playlist.get("name") if playlist else "Playlist"
+            self.library_breadcrumb.setText(f"Biblioteca / Playlists / {name}")
+            self.library_filter.hide()
+            self.library_view.setCurrentIndex(1)
+            entries = self.playlist_service.get_tracks(playlist["id"])
+            filtered_entries = [
+                entry for entry in entries
+                if not query or query in " ".join([
+                    str(entry.get("title", "")),
+                    str(entry.get("artists", "")),
+                    str(entry.get("album", "")),
+                ]).lower()
+            ]
+            self._populate_library_playlist_table(filtered_entries)
+            self.library_count.setText(f"{len(filtered_entries)} canciones")
+
+            if not filtered_entries:
+                self.library_message.setText("Esta playlist no contiene canciones que coincidan con la búsqueda.")
+            else:
+                self.library_message.setText("")
+            return
+
+        if location == "all":
+            self.library_back.show()
+            self.library_breadcrumb.setText("Biblioteca / Todas las canciones")
+            self.library_filter.show()
+            self.library_view.setCurrentIndex(1)
+            self._filter_library()
+
+    def _library_go_back(self):
+        if self.library_location == "playlist":
+            self._navigate_library("playlists")
+        elif self.library_location in ("playlists", "all"):
+            self._navigate_library("root")
+
+    def _populate_library_playlist_table(self, entries):
+        self.library_table.setSortingEnabled(False)
+        self.library_table.setHorizontalHeaderLabels(["Posición", "Título", "Artistas", "Álbum"])
+        self.library_table.setRowCount(len(entries))
+        for row, entry in enumerate(entries):
+            values = (
+                str(entry["position"]),
+                entry["title"],
+                entry["artists"],
+                entry["album"],
+            )
+            for column, value in enumerate(values):
+                item = QTableWidgetItem(str(value))
+                if column == 1:
+                    item.setData(Qt.ItemDataRole.UserRole, entry["spotify_id"])
+                self.library_table.setItem(row, column, item)
+        self.library_table.setSortingEnabled(True)
+
     def _filter_library(self, _value=None):
+        if self.library_location != "all":
+            if self.library_location == "playlist":
+                self._navigate_library("playlist", self.library_selected_playlist)
+            elif self.library_location == "playlists":
+                self._navigate_library("playlists")
+            elif self.library_location == "root":
+                self._navigate_library("root")
+            return
+
         query = self.library_search.text().strip().lower()
         source_filter = self.library_filter.currentText()
         filtered = []
         for track in self.tracks:
             source = (track.source or "unknown").lower()
             if source_filter == "Spotify" and source != "spotify":
+                continue
+            if source_filter == "Local" and source != "local":
                 continue
             haystack = " ".join([
                 track.title or "",
@@ -434,6 +675,7 @@ class HyperMicWindow(QMainWindow):
             filtered.append(track)
 
         self.library_table.setSortingEnabled(False)
+        self.library_table.setHorizontalHeaderLabels(["Título", "Artistas", "Álbum", "Fuente"])
         self.library_table.setRowCount(len(filtered))
         for row, track in enumerate(filtered):
             values = (
@@ -456,7 +698,7 @@ class HyperMicWindow(QMainWindow):
         row = rows[0].row()
         playlist = self.playlists[row]
         self.playlist_title.setText(playlist["name"])
-        tracks = self.playlist_repository.get_tracks(playlist["id"])
+        tracks = self.playlist_service.get_tracks(playlist["id"])
         self.playlist_tracks_table.setRowCount(len(tracks))
         for table_row, entry in enumerate(tracks):
             values = (
@@ -479,16 +721,7 @@ class HyperMicWindow(QMainWindow):
         self.library_message.setText("Sincronizando Spotify...")
         self.status_label.setText("Sincronizando biblioteca y playlists")
 
-        def create_source():
-            from spotify.auth import authenticate
-            from spotify.client import SpotifyClient
-            from spotify.adapter import SpotifyAdapter
-
-            token_data = authenticate()
-            client = SpotifyClient(token_data["access_token"])
-            return SpotifyAdapter(client)
-
-        self.sync_worker = SyncWorker(self.orchestrator, create_source)
+        self.sync_worker = SyncWorker(self.orchestrator, self.music_source_factory)
         self.sync_worker.finished_ok.connect(self._sync_finished)
         self.sync_worker.finished_error.connect(self._sync_error)
         self.sync_worker.start()
@@ -506,6 +739,43 @@ class HyperMicWindow(QMainWindow):
         self.status_label.setText(message)
         self.refresh_library()
 
+    def start_local_import(self):
+        folder = QFileDialog.getExistingDirectory(
+            self,
+            "Seleccionar carpeta musical",
+        )
+        if not folder:
+            return
+        if self.import_worker and self.import_worker.isRunning():
+            return
+
+        self.import_button.setEnabled(False)
+        self.library_progress.show()
+        self.library_message.setText("Importando metadatos de archivos locales...")
+        self.status_label.setText("Importando biblioteca local")
+
+        self.import_worker = ImportWorker(self.library_service, folder)
+        self.import_worker.finished_ok.connect(self._local_import_finished)
+        self.import_worker.finished_error.connect(self._local_import_error)
+        self.import_worker.start()
+
+    def _local_import_finished(self, imported):
+        self.import_button.setEnabled(True)
+        self.library_progress.hide()
+        message = f"Importación local completada: {imported} canciones procesadas"
+        self.library_message.setText(message)
+        self.library_message.setObjectName("success")
+        self.library_message.setStyleSheet("")
+        self.status_label.setText(message)
+        self.refresh_library()
+
+    def _local_import_error(self, message):
+        self.import_button.setEnabled(True)
+        self.library_progress.hide()
+        self.library_message.setText(message)
+        self.library_message.setObjectName("error")
+        self.status_label.setText("Error al importar música local")
+
     def _sync_error(self, message):
         self.sync_button.setEnabled(True)
         self.library_progress.hide()
@@ -518,10 +788,24 @@ class HyperMicWindow(QMainWindow):
             return
         rows = self.library_table.selectionModel().selectedRows()
         track_ids = []
+        blocked_spotify = 0
         for index in rows:
+            source = self.library_table.item(index.row(), 3).text()
+            if source != "local":
+                blocked_spotify += 1
+                continue
             track_id = self.library_table.item(index.row(), 0).data(Qt.ItemDataRole.UserRole)
             if track_id:
                 track_ids.append(track_id)
+
+        if blocked_spotify:
+            self.ai_output.setPlainText(
+                "No se enviarán canciones de Spotify a proveedores de IA. "
+                "Importá la carpeta local correspondiente y seleccioná canciones locales."
+            )
+            self.pages.setCurrentIndex(2)
+            if not track_ids:
+                return
         if not track_ids:
             self.ai_output.setPlainText("Seleccioná al menos una canción en Biblioteca.")
             self.pages.setCurrentIndex(0)
@@ -588,6 +872,13 @@ class HyperMicWindow(QMainWindow):
                 from ai.providers.lmstudio_provider import LMStudioProvider
                 provider = LMStudioProvider(model, base_url, timeout)
             self.agent_manager.replace(provider)
+            from config import save_config
+            save_config({
+                "provider": provider_name,
+                "model": model,
+                "base_url": base_url,
+                "timeout": int(timeout),
+            })
             self.settings_status.setText("Configuración guardada")
             self.settings_status.setObjectName("success")
             self.settings_status.setStyleSheet("")
@@ -606,16 +897,16 @@ class HyperMicWindow(QMainWindow):
         self.provider_worker.finished_ok.connect(self._provider_checked)
         self.provider_worker.start()
 
-    def _provider_checked(self, connected, detail):
+    def _provider_checked(self, connected, detail, provider_name):
         self.provider_check.setEnabled(True)
         if connected:
             self.settings_status.setText(f"Conectado: {detail}")
             self.settings_status.setObjectName("success")
-            self.ai_status.setText("Ollama conectado")
+            self.ai_status.setText(f"{provider_name} conectado")
         else:
             self.settings_status.setText(detail)
             self.settings_status.setObjectName("error")
-            self.ai_status.setText("Ollama no disponible")
+            self.ai_status.setText(f"{provider_name} no disponible")
 
 
 def create_app(

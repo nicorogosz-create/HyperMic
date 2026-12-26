@@ -75,6 +75,10 @@ class SpotifyAdapter:
             added_at=item.get("added_at")
         )
 
+    def close(self):
+        if hasattr(self.client, "close"):
+            self.client.close()
+
     def get_playlist_entries(self, playlist_id):
         entries = []
 
