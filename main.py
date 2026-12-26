@@ -12,6 +12,7 @@ from database.playlist_repository import PlaylistRepository
 from database.track_repository import TrackRepository
 from desktop.app import create_app
 from config import load_config
+from core.local_library import LocalLibrary
 
 
 def main():
@@ -46,6 +47,7 @@ def main():
 
     context_builder = ContextBuilder(library_service, playlist_service)
     music_analyzer = MusicAnalyzer(agent_manager, context_builder)
+    local_library = LocalLibrary()
 
     def music_source_factory():
         from spotify.auth import authenticate
@@ -67,6 +69,7 @@ def main():
         context_builder,
         music_analyzer,
         music_source_factory,
+        local_library,
     )
     window.show()
     app.exec()

@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMainWindow,
+    QMessageBox,
     QProgressBar,
     QPushButton,
     QSpinBox,
@@ -78,14 +79,18 @@ class ImportWorker(QThread):
     finished_ok = Signal(int)
     finished_error = Signal(str)
 
-    def __init__(self, library_service, folder_path):
+    def __init__(self, library_service, folder_path, local_library=None):
         super().__init__()
         self.library_service = library_service
         self.folder_path = folder_path
+        self.local_library = local_library
 
     def run(self):
         try:
-            imported = self.library_service.import_local_folder(self.folder_path)
+            if self.local_library:
+                imported = self.local_library.scan_folder(self.folder_path)
+            else:
+                imported = 0
             self.finished_ok.emit(imported)
         except Exception as error:
             self.finished_error.emit(f"{type(error).__name__}: {error}")
@@ -122,6 +127,9 @@ class NavButton(QPushButton):
         self.setObjectName("navButton")
 
 
+from desktop.player import PlayerBar
+
+
 class HyperMicWindow(QMainWindow):
     def __init__(
         self,
@@ -135,6 +143,7 @@ class HyperMicWindow(QMainWindow):
         context_builder,
         music_analyzer,
         music_source_factory,
+        local_library=None,
     ):
         super().__init__()
         self.database = database
@@ -147,6 +156,10 @@ class HyperMicWindow(QMainWindow):
         self.context_builder = context_builder
         self.music_analyzer = music_analyzer
         self.music_source_factory = music_source_factory
+        if local_library is None:
+            from core.local_library import LocalLibrary
+            local_library = LocalLibrary()
+        self.local_library = local_library
 
         self.tracks = []
         self.playlists = []
@@ -191,9 +204,14 @@ class HyperMicWindow(QMainWindow):
 
     def _build_ui(self):
         root = QWidget()
-        layout = QHBoxLayout(root)
+        layout = QVBoxLayout(root)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
+
+        content = QWidget()
+        content_layout = QHBoxLayout(content)
+        content_layout.setContentsMargins(0, 0, 0, 0)
+        content_layout.setSpacing(0)
 
         sidebar = QFrame()
         sidebar.setObjectName("sidebar")
@@ -226,8 +244,17 @@ class HyperMicWindow(QMainWindow):
         self.pages.addWidget(self._build_ai_page())
         self.pages.addWidget(self._build_settings_page())
 
-        layout.addWidget(sidebar)
-        layout.addWidget(self.pages, 1)
+        content_layout.addWidget(sidebar)
+        content_layout.addWidget(self.pages, 1)
+        layout.addWidget(content, 1)
+
+        self.player_bar = PlayerBar()
+        self.player_bar.setStyleSheet("""
+            #playerBar { background: #171a20; border-top: 1px solid #303640; }
+            #playerTrack { font-weight: 700; }
+            QPushButton { min-width: 28px; min-height: 28px; }
+        """)
+        layout.addWidget(self.player_bar)
         self.setCentralWidget(root)
 
         status = QStatusBar()
@@ -279,9 +306,24 @@ class HyperMicWindow(QMainWindow):
         self.library_filter.currentTextChanged.connect(self._filter_library)
         controls.addWidget(self.library_filter)
 
+        self.link_button = QPushButton("Vincular música")
+        self.link_button.clicked.connect(self.link_selected_track)
+        self.link_button.hide()
+        controls.addWidget(self.link_button)
+
+        self.play_button = QPushButton("Reproducir")
+        self.play_button.setObjectName("primary")
+        self.play_button.clicked.connect(self.play_selected_library_track)
+        self.play_button.hide()
+        controls.addWidget(self.play_button)
+
         self.import_button = QPushButton("Importar carpeta")
         self.import_button.clicked.connect(self.start_local_import)
         controls.addWidget(self.import_button)
+
+        self.import_audio_button = QPushButton("Importar audio")
+        self.import_audio_button.clicked.connect(self.import_local_audio_file)
+        controls.addWidget(self.import_audio_button)
 
         self.sync_button = QPushButton("Sincronizar Spotify")
         self.sync_button.setObjectName("primary")
@@ -329,6 +371,7 @@ class HyperMicWindow(QMainWindow):
 
         self.library_location = "root"
         self.library_selected_playlist = None
+        self.library_playlist_entries = []
         return page
 
     def _build_playlists_page(self):
@@ -467,6 +510,7 @@ class HyperMicWindow(QMainWindow):
 
     def refresh_library(self):
         self.tracks = self.library_service.get_all()
+        self.local_library.refresh()
         self.playlists = self.playlist_service.get_all()
         self.refresh_playlists()
         self._navigate_library(self.library_location, self.library_selected_playlist)
@@ -530,10 +574,12 @@ class HyperMicWindow(QMainWindow):
             self.library_back.hide()
             self.library_breadcrumb.setText("Biblioteca")
             self.library_filter.show()
+            self.link_button.hide()
+            self.play_button.hide()
             self.library_view.setCurrentIndex(0)
             self._clear_folder_grid()
 
-            all_count = len(self.tracks)
+            all_count = len(self.local_library.get_tracks())
             all_button = self._make_folder_button(
                 "Todas las canciones",
                 all_count,
@@ -557,6 +603,8 @@ class HyperMicWindow(QMainWindow):
             self.library_back.show()
             self.library_breadcrumb.setText("Biblioteca / Playlists")
             self.library_filter.hide()
+            self.link_button.hide()
+            self.play_button.hide()
             self.library_view.setCurrentIndex(0)
             self._clear_folder_grid()
 
@@ -607,6 +655,9 @@ class HyperMicWindow(QMainWindow):
                 ]).lower()
             ]
             self._populate_library_playlist_table(filtered_entries)
+            self.library_playlist_entries = filtered_entries
+            self.link_button.show()
+            self.play_button.show()
             self.library_count.setText(f"{len(filtered_entries)} canciones")
 
             if not filtered_entries:
@@ -618,7 +669,9 @@ class HyperMicWindow(QMainWindow):
         if location == "all":
             self.library_back.show()
             self.library_breadcrumb.setText("Biblioteca / Todas las canciones")
-            self.library_filter.show()
+            self.library_filter.hide()
+            self.link_button.hide()
+            self.play_button.show()
             self.library_view.setCurrentIndex(1)
             self._filter_library()
 
@@ -628,16 +681,141 @@ class HyperMicWindow(QMainWindow):
         elif self.library_location in ("playlists", "all"):
             self._navigate_library("root")
 
+    def import_local_audio_file(self):
+        file_path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Seleccionar audio local",
+            "",
+            "Audio (*.mp3 *.flac *.wav *.ogg *.m4a *.aac *.opus *.wma)",
+        )
+        if not file_path:
+            return
+
+        try:
+            data = self.local_library.load()
+            metadata = self.local_library.read_metadata(file_path)
+            from hashlib import sha256
+            from pathlib import Path
+            absolute = str(Path(file_path).resolve())
+            track_id = sha256(absolute.encode("utf-8")).hexdigest()
+            data["tracks"][track_id] = {
+                "id": track_id,
+                "path": absolute,
+                **metadata,
+            }
+            self.local_library.save(data)
+            self._navigate_library("all")
+            self.library_message.setText("Archivo local importado y listo para reproducir.")
+            self.library_message.setObjectName("success")
+        except Exception as error:
+            self.library_message.setText(f"{type(error).__name__}: {error}")
+            self.library_message.setObjectName("error")
+
+    def link_selected_track(self):
+        if self.library_location != "playlist":
+            return
+
+        rows = self.library_table.selectionModel().selectedRows()
+        if not rows:
+            QMessageBox.information(self, "Vincular música", "Seleccioná una canción de la playlist.")
+            return
+
+        row = rows[0].row()
+        if row >= len(self.library_playlist_entries):
+            return
+
+        entry = self.library_playlist_entries[row]
+        file_path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Vincular archivo local",
+            "",
+            "Audio (*.mp3 *.flac *.wav *.ogg *.m4a *.aac *.opus *.wma)",
+        )
+        if not file_path:
+            return
+
+        metadata = self.local_library.read_metadata(file_path)
+        confirmation = QMessageBox.question(
+            self,
+            "Confirmar vínculo",
+            f"Playlist: {entry['title']}\n"
+            f"Archivo: {metadata['title']}\n"
+            f"Artista: {metadata['artist']}\n"
+            f"Álbum: {metadata['album']}",
+            QMessageBox.StandardButton.Ok | QMessageBox.StandardButton.Cancel,
+        )
+        if confirmation != QMessageBox.StandardButton.Ok:
+            return
+
+        try:
+            from hashlib import sha256
+            from pathlib import Path
+            absolute = str(Path(file_path).resolve())
+            track_id = sha256(absolute.encode("utf-8")).hexdigest()
+            data = self.local_library.load()
+            data["tracks"][track_id] = {
+                "id": track_id,
+                "path": absolute,
+                **metadata,
+            }
+            self.local_library.save(data)
+            self.local_library.link_spotify_track(entry["spotify_id"], track_id)
+            self._navigate_library("playlist", self.library_selected_playlist)
+        except Exception as error:
+            QMessageBox.critical(self, "Error al vincular", str(error))
+
+    def play_selected_library_track(self):
+        tracks = []
+
+        if self.library_location == "playlist":
+            rows = self.library_table.selectionModel().selectedRows()
+            selected_rows = [index.row() for index in rows]
+            source_entries = self.library_playlist_entries
+            if selected_rows:
+                source_entries = [source_entries[row] for row in selected_rows if row < len(source_entries)]
+
+            for entry in source_entries:
+                track = self.local_library.get_link(entry["spotify_id"])
+                if track:
+                    tracks.append(track)
+
+        elif self.library_location == "all":
+            rows = self.library_table.selectionModel().selectedRows()
+            selected_rows = [index.row() for index in rows]
+            if not selected_rows:
+                selected_rows = range(self.library_table.rowCount())
+
+            for row in selected_rows:
+                item = self.library_table.item(row, 0)
+                if not item:
+                    continue
+                track_id = item.data(Qt.ItemDataRole.UserRole)
+                track = self.local_library.get_track(track_id)
+                if track:
+                    tracks.append(track)
+
+        if not tracks:
+            QMessageBox.information(
+                self,
+                "Sin archivo local",
+                "No hay archivos locales vinculados o disponibles para reproducir.",
+            )
+            return
+
+        self.player_bar.set_queue(tracks)
+
     def _populate_library_playlist_table(self, entries):
         self.library_table.setSortingEnabled(False)
-        self.library_table.setHorizontalHeaderLabels(["Posición", "Título", "Artistas", "Álbum"])
+        self.library_table.setHorizontalHeaderLabels(["Posición", "Título", "Artistas", "Álbum", "Estado"])
         self.library_table.setRowCount(len(entries))
         for row, entry in enumerate(entries):
+            linked = self.local_library.get_link(entry["spotify_id"])
             values = (
                 str(entry["position"]),
                 entry["title"],
                 entry["artists"],
                 entry["album"],
+                "Disponible" if linked else "Sin vincular",
             )
             for column, value in enumerate(values):
                 item = QTableWidgetItem(str(value))
@@ -657,36 +835,30 @@ class HyperMicWindow(QMainWindow):
             return
 
         query = self.library_search.text().strip().lower()
-        source_filter = self.library_filter.currentText()
         filtered = []
-        for track in self.tracks:
-            source = (track.source or "unknown").lower()
-            if source_filter == "Spotify" and source != "spotify":
-                continue
-            if source_filter == "Local" and source != "local":
-                continue
+        for track in self.local_library.get_tracks():
             haystack = " ".join([
-                track.title or "",
-                " ".join(track.artists),
-                track.album or "",
+                track.get("title") or "",
+                track.get("artist") or "",
+                track.get("album") or "",
             ]).lower()
             if query and query not in haystack:
                 continue
             filtered.append(track)
 
         self.library_table.setSortingEnabled(False)
-        self.library_table.setHorizontalHeaderLabels(["Título", "Artistas", "Álbum", "Fuente"])
+        self.library_table.setHorizontalHeaderLabels(["Título", "Artista", "Álbum", "Archivo"])
         self.library_table.setRowCount(len(filtered))
         for row, track in enumerate(filtered):
             values = (
-                track.title,
-                ", ".join(track.artists),
-                track.album or "-",
-                track.source,
+                track.get("title") or "Sin título",
+                track.get("artist") or "Desconocido",
+                track.get("album") or "-",
+                track["path"],
             )
             for column, value in enumerate(values):
                 item = QTableWidgetItem(str(value))
-                item.setData(Qt.ItemDataRole.UserRole, track.spotify_id)
+                item.setData(Qt.ItemDataRole.UserRole, track["id"])
                 self.library_table.setItem(row, column, item)
         self.library_table.setSortingEnabled(True)
         self.library_count.setText(f"{len(filtered)} canciones")
@@ -754,7 +926,7 @@ class HyperMicWindow(QMainWindow):
         self.library_message.setText("Importando metadatos de archivos locales...")
         self.status_label.setText("Importando biblioteca local")
 
-        self.import_worker = ImportWorker(self.library_service, folder)
+        self.import_worker = ImportWorker(self.library_service, folder, self.local_library)
         self.import_worker.finished_ok.connect(self._local_import_finished)
         self.import_worker.finished_error.connect(self._local_import_error)
         self.import_worker.start()
@@ -768,6 +940,7 @@ class HyperMicWindow(QMainWindow):
         self.library_message.setStyleSheet("")
         self.status_label.setText(message)
         self.refresh_library()
+        self._navigate_library("all")
 
     def _local_import_error(self, message):
         self.import_button.setEnabled(True)
@@ -920,6 +1093,7 @@ def create_app(
     context_builder,
     music_analyzer,
     music_source_factory,
+    local_library=None,
 ):
     app = QApplication.instance() or QApplication([])
     app.setApplicationName("HyperMic")
@@ -934,6 +1108,7 @@ def create_app(
         context_builder,
         music_analyzer,
         music_source_factory,
+        local_library,
     )
     window.show()
     return app, window
