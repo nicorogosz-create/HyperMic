@@ -1,0 +1,36 @@
+# Python
+__pycache__/
+*.py[cod]
+*.so
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Credenciales
+.env
+.env.*
+!.env.example
+
+# Bases de datos y copias locales
+*.sqlite3
+*.sqlite
+*.db
+backups/
+data/
+
+# Modelos y cachés locales
+*.gguf
+*.safetensors
+.cache/
+
+# Archivos temporales
+*.tmp
+*.log
+*.save
+*.bak
+
+# Editor
+.vscode/
+.idea/
