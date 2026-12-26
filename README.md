@@ -20,7 +20,8 @@ HyperMic no descarga canciones ni modifica el esquema SQLite.
 - Python 3.11 o superior.
 - Git.
 - PySide6.
-- Mutagen para lectura de metadatos locales.
+- Mutagen para lectura y escritura de metadatos locales.
+- yt-dlp para descargar únicamente contenido autorizado expresamente por el usuario.
 - Cuenta de Spotify y una aplicación registrada para OAuth PKCE.
 - Ollama local opcional para análisis con IA.
 
@@ -75,7 +76,15 @@ Dentro de una carpeta de playlist:
 
 Si un archivo se mueve o elimina, deja de estar disponible y su vínculo se limpia al refrescar la biblioteca. HyperMic conserva la ubicación original del archivo y no copia ni descarga contenido.
 
-La reproducción de archivos locales no utiliza metadatos de Spotify con Ollama o LM Studio. No se incluyen fuentes de extracción de YouTube.
+La reproducción de archivos locales no utiliza metadatos de Spotify con Ollama o LM Studio.
+
+## Descarga autorizada de audio
+
+El flujo `Spotify → búsqueda → yt-dlp → etiquetado → vínculo local` está disponible desde una playlist mediante **Descargar audio**. Antes de iniciar, la aplicación pide confirmación y muestra el directorio, cantidad y progreso.
+
+La descarga usa únicamente una fuente seleccionada por el usuario desde el resultado de búsqueda, no se ejecuta automáticamente y no sobrescribe archivos existentes. La configuración permite cambiar directorio, formato y cantidad de resultados.
+
+YouTube no se usa para descargar contenido protegido sin autorización. El usuario debe descargar solo archivos que tenga permiso de reproducir o distribuir según sus licencias.
 
 ## Pruebas
 

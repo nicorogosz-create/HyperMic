@@ -14,3 +14,10 @@ class Track:
     duration_ms: Optional[int] = None
     spotify_url: Optional[str] = None
     source: str = "unknown"
+    track_number: Optional[int] = None
+    year: Optional[int] = None
+    image_url: Optional[str] = None
+
+    @property
+    def artist(self) -> str:
+        return ", ".join(self.artists)

@@ -18,6 +18,18 @@ class SpotifyAdapter:
         if spotify_track.get("type") == "episode":
             return None
 
+        album_data = spotify_track.get("album", {})
+        release_date = album_data.get("release_date")
+        year = None
+        if release_date:
+            try:
+                year = int(str(release_date).split("-", 1)[0])
+            except (TypeError, ValueError):
+                year = None
+
+        images = album_data.get("images") or []
+        image_url = images[0].get("url") if images else None
+
         return Track(
             spotify_id=spotify_track["id"],
             title=spotify_track["name"],
@@ -26,10 +38,13 @@ class SpotifyAdapter:
                 for artist in spotify_track.get("artists", [])
                 if artist.get("name")
             ],
-            album=spotify_track.get("album", {}).get("name"),
+            album=album_data.get("name"),
             duration_ms=spotify_track.get("duration_ms"),
             spotify_url=spotify_track.get("external_urls", {}).get("spotify"),
-            source="spotify"
+            source="spotify",
+            track_number=spotify_track.get("track_number"),
+            year=year,
+            image_url=image_url,
         )
 
     def get_saved_tracks(self):

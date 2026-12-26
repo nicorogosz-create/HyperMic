@@ -33,6 +33,8 @@ from PySide6.QtWidgets import (
     QStackedWidget,
 )
 
+from desktop.download_worker import DownloadWorker
+
 
 class SyncWorker(QThread):
     finished_ok = Signal(dict)
@@ -167,6 +169,7 @@ class HyperMicWindow(QMainWindow):
         self.ai_worker = None
         self.provider_worker = None
         self.import_worker = None
+        self.download_worker = None
 
         self.setWindowTitle("HyperMic")
         self.resize(1180, 760)
@@ -316,6 +319,11 @@ class HyperMicWindow(QMainWindow):
         self.play_button.clicked.connect(self.play_selected_library_track)
         self.play_button.hide()
         controls.addWidget(self.play_button)
+
+        self.download_button = QPushButton("Descargar audio")
+        self.download_button.clicked.connect(self.start_download)
+        self.download_button.hide()
+        controls.addWidget(self.download_button)
 
         self.import_button = QPushButton("Importar carpeta")
         self.import_button.clicked.connect(self.start_local_import)
@@ -488,6 +496,22 @@ class HyperMicWindow(QMainWindow):
         self.timeout_input.setValue(int(saved_config["timeout"]))
         layout.addWidget(self.timeout_input)
 
+        layout.addWidget(QLabel("Directorio de descarga"))
+        self.download_dir_input = QLineEdit(saved_config["download_dir"])
+        layout.addWidget(self.download_dir_input)
+
+        layout.addWidget(QLabel("Formato de audio"))
+        self.audio_format_input = QComboBox()
+        self.audio_format_input.addItems(["mp3", "flac", "m4a", "opus"])
+        self.audio_format_input.setCurrentText(saved_config["audio_format"])
+        layout.addWidget(self.audio_format_input)
+
+        layout.addWidget(QLabel("Máximo de resultados de búsqueda"))
+        self.max_results_input = QSpinBox()
+        self.max_results_input.setRange(1, 20)
+        self.max_results_input.setValue(int(saved_config["max_search_results"]))
+        layout.addWidget(self.max_results_input)
+
         actions = QHBoxLayout()
         self.provider_check = QPushButton("Comprobar conexión")
         self.provider_check.clicked.connect(self.check_provider)
@@ -571,6 +595,7 @@ class HyperMicWindow(QMainWindow):
         query = self.library_search.text().strip().lower()
 
         if location == "root":
+            self.download_button.hide()
             self.library_back.hide()
             self.library_breadcrumb.setText("Biblioteca")
             self.library_filter.show()
@@ -600,6 +625,7 @@ class HyperMicWindow(QMainWindow):
             return
 
         if location == "playlists":
+            self.download_button.hide()
             self.library_back.show()
             self.library_breadcrumb.setText("Biblioteca / Playlists")
             self.library_filter.hide()
@@ -658,6 +684,7 @@ class HyperMicWindow(QMainWindow):
             self.library_playlist_entries = filtered_entries
             self.link_button.show()
             self.play_button.show()
+            self.download_button.show()
             self.library_count.setText(f"{len(filtered_entries)} canciones")
 
             if not filtered_entries:
@@ -667,11 +694,13 @@ class HyperMicWindow(QMainWindow):
             return
 
         if location == "all":
+            self.download_button.hide()
             self.library_back.show()
             self.library_breadcrumb.setText("Biblioteca / Todas las canciones")
             self.library_filter.hide()
             self.link_button.hide()
             self.play_button.show()
+            self.download_button.hide()
             self.library_view.setCurrentIndex(1)
             self._filter_library()
 
@@ -763,6 +792,97 @@ class HyperMicWindow(QMainWindow):
             self._navigate_library("playlist", self.library_selected_playlist)
         except Exception as error:
             QMessageBox.critical(self, "Error al vincular", str(error))
+
+    def start_download(self):
+        if self.library_location != "playlist":
+            QMessageBox.information(self, "Descargar audio", "Abrí una playlist para seleccionar canciones.")
+            return
+
+        if self.download_worker and self.download_worker.isRunning():
+            return
+
+        rows = self.library_table.selectionModel().selectedRows()
+        if not rows:
+            QMessageBox.information(self, "Descargar audio", "Seleccioná una o varias canciones.")
+            return
+
+        selected_indexes = [index.row() for index in rows]
+        tracks_by_id = {
+            track.spotify_id: track
+            for track in self.library_service.get_all()
+            if track.spotify_id
+        }
+        selected_tracks = []
+        for row in selected_indexes:
+            if row >= len(self.library_playlist_entries):
+                continue
+            entry = self.library_playlist_entries[row]
+            track = tracks_by_id.get(entry["spotify_id"])
+            if track:
+                selected_tracks.append(track)
+
+        if not selected_tracks:
+            QMessageBox.information(self, "Descargar audio", "No se encontraron canciones seleccionables.")
+            return
+
+        from config import load_config
+        config = load_config()
+        download_dir = config["download_dir"]
+
+        confirmation = QMessageBox.question(
+            self,
+            "Confirmar descarga",
+            f"Se descargarán {len(selected_tracks)} canciones a {download_dir}. ¿Continuar?",
+            QMessageBox.StandardButton.Ok | QMessageBox.StandardButton.Cancel,
+        )
+        if confirmation != QMessageBox.StandardButton.Ok:
+            return
+
+        self.download_button.setEnabled(False)
+        self.library_progress.setRange(0, 100)
+        self.library_progress.setValue(0)
+        self.library_progress.show()
+        self.library_message.setText("Descargando canciones...")
+        self.status_label.setText("Descarga de audio en progreso")
+
+        self.download_worker = DownloadWorker(
+            selected_tracks,
+            self.local_library,
+            download_dir,
+            config["audio_format"],
+            int(config["max_search_results"]),
+        )
+        self.download_worker.progress.connect(self.library_progress.setValue)
+        self.download_worker.track_finished.connect(self._download_track_finished)
+        self.download_worker.track_failed.connect(self._download_track_failed)
+        self.download_worker.finished.connect(self._download_finished)
+        self.download_worker.failed.connect(self._download_failed)
+        self.download_worker.start()
+
+    def _download_track_finished(self, title, path):
+        self.library_message.setText(f"Descargada: {title}")
+
+    def _download_track_failed(self, title, error):
+        self.library_message.setText(f"Falló {title}: {error}")
+        self.library_message.setObjectName("error")
+
+    def _download_finished(self, result):
+        self.download_button.setEnabled(True)
+        self.library_progress.hide()
+        downloaded = result["downloaded"]
+        failed = result["failed"]
+        message = f"Descargas finalizadas: {len(downloaded)} descargadas, {len(failed)} fallidas"
+        self.library_message.setText(message)
+        self.library_message.setObjectName("success" if not failed else "muted")
+        self.status_label.setText(message)
+        self.refresh_library()
+
+    def _download_failed(self, error):
+        self.download_button.setEnabled(True)
+        self.library_progress.hide()
+        self.library_message.setText(error)
+        self.library_message.setObjectName("error")
+        self.status_label.setText("Error al descargar audio")
 
     def play_selected_library_track(self):
         tracks = []
@@ -1051,6 +1171,9 @@ class HyperMicWindow(QMainWindow):
                 "model": model,
                 "base_url": base_url,
                 "timeout": int(timeout),
+                "download_dir": self.download_dir_input.text().strip(),
+                "audio_format": self.audio_format_input.currentText(),
+                "max_search_results": int(self.max_results_input.value()),
             })
             self.settings_status.setText("Configuración guardada")
             self.settings_status.setObjectName("success")

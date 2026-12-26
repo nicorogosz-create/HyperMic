@@ -1,4 +1,5 @@
 import json
+import logging
 import os
 from hashlib import sha256
 from pathlib import Path
@@ -144,6 +145,28 @@ class LocalLibrary:
         if not track or not Path(track["path"]).is_file():
             return None
         return track
+
+    def link(self, spotify_id: str, local_path: Path):
+        path = Path(local_path).expanduser().resolve()
+        if not path.is_file():
+            raise ValueError(f"El archivo local no existe: {path}")
+
+        track_id = sha256(str(path).encode("utf-8")).hexdigest()
+        metadata = self.read_metadata(path)
+
+        data = self.load()
+        previous_track_id = data["links"].get(spotify_id)
+        data["tracks"][track_id] = {
+            "id": track_id,
+            "path": str(path),
+            **metadata,
+        }
+
+        if previous_track_id and previous_track_id != track_id:
+            logging.info("Vínculo reemplazado para %s: %s -> %s", spotify_id, previous_track_id, track_id)
+
+        data["links"][spotify_id] = track_id
+        self.save(data)
 
     def link_spotify_track(self, spotify_id, local_track_id):
         if not spotify_id or not local_track_id:

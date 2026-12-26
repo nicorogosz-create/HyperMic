@@ -8,6 +8,9 @@ DEFAULT_CONFIG = {
     "model": "qwen2.5:3b-instruct-q4_K_M",
     "base_url": "http://127.0.0.1:11434",
     "timeout": 180,
+    "download_dir": str(Path.home() / "Music" / "HyperMic"),
+    "audio_format": "mp3",
+    "max_search_results": 5,
 }
 
 
